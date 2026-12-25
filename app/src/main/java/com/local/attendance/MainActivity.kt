@@ -1,6 +1,10 @@
 package com.local.attendance
 
 import android.os.Bundle
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.*
@@ -23,11 +27,20 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.local.attendance.data.*
 import com.local.attendance.domain.*
 import com.local.attendance.ui.*
+import com.local.attendance.ui.AttendanceReminder
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { AttendanceApp() } }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AttendanceReminder.schedule(this)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        setContent { AttendanceApp(openAttendance = intent.getBooleanExtra(AttendanceReminder.EXTRA_OPEN_ATTENDANCE, false)) }
+    }
 }
 
 private val days = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -35,25 +48,24 @@ private val ink = Color(0xFF192338)
 private val canvas = Color(0xFFF4F6FA)
 private data class SemesterAction(val number: Int, val restore: Semester? = null)
 
-@Composable fun AttendanceApp(vm: AttendanceViewModel = viewModel()) {
+@Composable fun AttendanceApp(vm: AttendanceViewModel = viewModel(), openAttendance: Boolean = false) {
     val s by vm.state.collectAsState()
-    val setupComplete by vm.setupComplete.collectAsState()
-    var tab by remember { mutableStateOf("Home") }
+    var needsSubjectSetup by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(if (openAttendance) "Attendance" else "Home") }
     var selected by remember { mutableStateOf<Long?>(null) }
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF415FC1), secondary = Color(0xFF6C75A8), background = canvas, surface = Color.White)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (s.semester == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
-            else if (s.profile == null) ProfileSetup(vm)
-            else if (!setupComplete) SubjectSetup(vm, s)
+            else if (s.profile == null) ProfileSetup(vm) { needsSubjectSetup = true }
+            else if (needsSubjectSetup) SubjectSetup(vm, s) { needsSubjectSetup = false }
             else if (selected != null) SubjectDetail(vm, s, selected!!, onBack = { selected = null })
             else Scaffold(bottomBar = { NavigationBar(containerColor = Color.White) {
-                listOf("Home" to Icons.Default.Home, "Attendance" to Icons.Default.CheckCircle, "History" to Icons.Default.History, "Calculator" to Icons.Default.Calculate, "Settings" to Icons.Default.Settings).forEach { (label, icon) ->
+                listOf("Home" to Icons.Default.Home, "Attendance" to Icons.Default.CheckCircle, "Calculator" to Icons.Default.Calculate, "Settings" to Icons.Default.Settings).forEach { (label, icon) ->
                     NavigationBarItem(selected = tab == label, onClick = { tab = label }, icon = { Icon(icon, null) }, label = { Text(label) })
                 }
             } }) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { when(tab) {
                 "Home" -> Dashboard(vm, s, onSubject = { selected = it })
                 "Attendance" -> DailyAttendance(vm, s)
-                "History" -> History(vm, s)
                 "Calculator" -> Calculator(s, onSubject = { selected = it })
                 else -> Settings(vm, s)
             } } }
@@ -61,7 +73,8 @@ private data class SemesterAction(val number: Int, val restore: Semester? = null
     }
 }
 
-@Composable private fun ProfileSetup(vm: AttendanceViewModel) {
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun ProfileSetup(vm: AttendanceViewModel, onProfileSaved: () -> Unit) {
     var name by remember { mutableStateOf("") }; var roll by remember { mutableStateOf("") }; var section by remember { mutableStateOf("") }; var sem by remember { mutableIntStateOf(1) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("Your semester, in view", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink)
@@ -69,11 +82,11 @@ private data class SemesterAction(val number: Int, val restore: Semester? = null
         Field("Student name", name) { name = it }; Field("Roll number", roll) { roll = it }; Field("Section", section) { section = it }
         var expanded by remember { mutableStateOf(false) }
         ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) { OutlinedTextField(value = "Semester $sem", onValueChange = {}, readOnly = true, label = { Text("Semester") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.menuAnchor().fillMaxWidth()); ExposedDropdownMenu(expanded, { expanded = false }) { (1..12).forEach { DropdownMenuItem(text = { Text("Semester $it") }, onClick = { sem = it; expanded = false }) } } }
-        Button(onClick = { vm.startSemester(sem); vm.saveProfile(name, roll, section) }, enabled = name.isNotBlank() && roll.isNotBlank() && section.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 20.dp).height(52.dp)) { Text("Continue") }
+        Button(onClick = { vm.startSemester(sem); vm.saveProfile(name, roll, section); onProfileSaved() }, enabled = name.isNotBlank() && roll.isNotBlank() && section.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 20.dp).height(52.dp)) { Text("Continue") }
     }
 }
 
-@Composable private fun SubjectSetup(vm: AttendanceViewModel, s: AppState) {
+@Composable private fun SubjectSetup(vm: AttendanceViewModel, s: AppState, onContinue: () -> Unit) {
     var name by remember { mutableStateOf("") }; var code by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) {
         Text("Add your subjects", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink)
@@ -81,7 +94,8 @@ private data class SemesterAction(val number: Int, val restore: Semester? = null
         Field("Subject name", name) { name = it }; Field("Subject code (optional)", code) { code = it }
         Button(onClick = { vm.addSubject(name, code); name = ""; code = "" }, enabled = name.isNotBlank() && s.subjects.size < 12, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("Add subject") }
         s.subjects.forEach { Text("✓  ${it.name}", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = ink) }
-        if (s.subjects.isNotEmpty()) { Text("Your timetable is ready to configure from Settings.", color = Color.Gray, modifier = Modifier.padding(top = 18.dp)); Button(onClick = { vm.saveProfile(s.profile?.name.orEmpty(), s.profile?.roll.orEmpty(), s.profile?.section.orEmpty()) }, modifier = Modifier.fillMaxWidth()) { Text("Continue to dashboard") } }
+        Text("Your timetable is ready to configure from Settings.", color = Color.Gray, modifier = Modifier.padding(top = 18.dp))
+        Button(onClick = onContinue, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Continue to dashboard") }
     }
 }
 
@@ -100,34 +114,48 @@ private fun totals(subject: Subject, records: List<Attendance>): Totals { val ro
     val c = statusColor(t.status)
     Card(onClick = click, shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) { Column { Text(subject.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, color = ink); if (subject.code.isNotBlank()) Text(subject.code, color = Color.Gray) }; Column(horizontalAlignment = Alignment.End) { Text(t.percent?.let { "%.2f%%".format(it) } ?: "—", color = c, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge); Text(statusLabel(t.status), color = c, style = MaterialTheme.typography.labelMedium) } }
-        if (t.percent != null) { LinearProgressIndicator(progress = { (t.percent / 100.0).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), color = c, trackColor = c.copy(alpha = .12f)); Text("${t.attended} attended  ·  ${t.conducted} conducted  ·  ${t.missed} missed", color = Color.Gray, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) } else Text("No attendance recorded", color = Color.Gray, modifier = Modifier.padding(top = 10.dp))
+        if (t.percent != null) { LinearProgressIndicator(progress = { (t.percent!! / 100.0).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), color = c, trackColor = c.copy(alpha = .12f)); Text("${t.attended} attended  ·  ${t.conducted} conducted  ·  ${t.missed} missed", color = Color.Gray, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) } else Text("No attendance recorded", color = Color.Gray, modifier = Modifier.padding(top = 10.dp))
     } }
 }
 
 @Composable private fun DailyAttendance(vm: AttendanceViewModel, s: AppState) {
-    var dateText by remember { mutableStateOf(LocalDate.now().toString()) }; var date by remember(dateText) { mutableStateOf(runCatching { LocalDate.parse(dateText) }.getOrDefault(LocalDate.now())) }
+    var dateText by remember { mutableStateOf(LocalDate.now().toString()) }
+    val parsedDate = runCatching { LocalDate.parse(dateText) }.getOrNull()
+    val date = parsedDate ?: LocalDate.now()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
         Text("Mark attendance", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); Text("Actual classes only. Unmarked days remain pending.", color = Color.Gray, modifier = Modifier.padding(bottom = 12.dp))
-        OutlinedTextField(dateText, { dateText = it }, label = { Text("Date (YYYY-MM-DD)") }, isError = runCatching { LocalDate.parse(dateText) }.isFailure, supportingText = { if (runCatching { LocalDate.parse(dateText) }.isFailure) Text("Enter a valid date") }, modifier = Modifier.fillMaxWidth())
-        val override = s.overrides.firstOrNull { it.date == date.toString() }; val scheduled = s.subjects.associateWith { vm.scheduled(date, it) }.filterValues { it > 0 }
-        if (scheduled.isEmpty()) { CardBlock(Modifier.padding(top = 12.dp)) { Text(if (override?.holiday == true || date.dayOfWeek.value >= 6) "Holiday · no classes scheduled" else "No classes on this date", fontWeight = FontWeight.SemiBold) } }
+        OutlinedTextField(dateText, { dateText = it }, label = { Text("Date (YYYY-MM-DD)") }, isError = parsedDate == null, supportingText = { if (parsedDate == null) Text("Enter a valid date") }, modifier = Modifier.fillMaxWidth())
+        val isValidDate = parsedDate != null && !date.isAfter(LocalDate.now())
+        val override = s.overrides.firstOrNull { it.date == date.toString() }
+        var workingDay by remember(dateText, override) { mutableStateOf(override?.sourceWeekday != null) }
+        var sourceDay by remember(dateText, override) { mutableIntStateOf(override?.sourceWeekday ?: 1) }
+        if (isValidDate && date.dayOfWeek.value == 6) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Working day", Modifier.weight(1f))
+                Switch(checked = workingDay, onCheckedChange = { checked ->
+                    workingDay = checked
+                    vm.setHoliday(date.toString(), holiday = !checked, sourceDay = if (checked) sourceDay else null)
+                })
+            }
+            if (workingDay) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Use timetable for", Modifier.weight(1f))
+                    NumberPicker(sourceDay, 1, 5) { sourceDay = it; vm.setHoliday(date.toString(), false, it) }
+                }
+            }
+        }
+        if (isValidDate) OutlinedButton(onClick = { vm.setHoliday(date.toString(), true); workingDay = false }, modifier = Modifier.fillMaxWidth()) { Text("Mark this date as a holiday") }
+        val scheduled = if (!isValidDate || override?.holiday == true || (date.dayOfWeek.value == 6 && !workingDay)) emptyMap() else s.subjects.associateWith { vm.scheduled(date, it) }.filterValues { it > 0 }
+        if (parsedDate == null) Text("Enter a valid date to view or save attendance.", color = Color.Red, modifier = Modifier.padding(top = 10.dp))
+        else if (!isValidDate) Text("Future dates can’t be marked yet.", color = Color.Red, modifier = Modifier.padding(top = 10.dp))
+        if (parsedDate != null && scheduled.isEmpty()) { CardBlock(Modifier.padding(top = 12.dp)) { Text(if (override?.holiday == true || date.dayOfWeek.value >= 6) "Holiday · no classes scheduled" else "No classes on this date", fontWeight = FontWeight.SemiBold) } }
         if (date.dayOfWeek.value == 6 && override?.sourceWeekday != null) Text("Saturday follows ${days[override.sourceWeekday - 1]}", color = Color.Gray, modifier = Modifier.padding(top = 8.dp))
         scheduled.forEach { (sub, count) ->
             val record = s.records.firstOrNull { it.subjectId == sub.id && it.date == date.toString() }
             var conducted by remember(sub.id, dateText, record) { mutableIntStateOf(record?.conducted ?: count) }; var attended by remember(sub.id, dateText, record) { mutableIntStateOf(record?.attended ?: 0) }
-            CardBlock(Modifier.padding(top = 10.dp)) { Text(sub.name, fontWeight = FontWeight.Bold); Text("Scheduled $count", color = Color.Gray); Row(verticalAlignment = Alignment.CenterVertically) { Text("Conducted", Modifier.weight(1f)); NumberPicker(conducted, 0, 20) { conducted = it }; Text("Attended", Modifier.padding(start = 10.dp)); NumberPicker(attended, 0, conducted) { attended = it } }; Button(onClick = { vm.saveAttendance(sub.id, date.toString(), conducted, attended) }, modifier = Modifier.fillMaxWidth()) { Text(if (record == null) "Save attendance" else "Update saved attendance") } }
+            CardBlock(Modifier.padding(top = 10.dp)) { Text(sub.name, fontWeight = FontWeight.Bold); Text("Scheduled $count", color = Color.Gray); Row(verticalAlignment = Alignment.CenterVertically) { Text("Conducted", Modifier.weight(1f)); NumberPicker(conducted, 0, count) { conducted = it; attended = attended.coerceAtMost(it) }; Text("Attended", Modifier.padding(start = 10.dp)); NumberPicker(attended, 0, conducted) { attended = it } }; Button(onClick = { vm.saveAttendance(sub.id, date.toString(), conducted, attended) }, enabled = isValidDate, modifier = Modifier.fillMaxWidth()) { Text(if (record == null) "Save attendance" else "Update saved attendance") } }
         }
     }
-}
-
-@Composable private fun History(vm: AttendanceViewModel, s: AppState) {
-    var filter by remember { mutableStateOf<Long?>(null) }; var showFilter by remember { mutableStateOf(false) }; var edit by remember { mutableStateOf<Attendance?>(null) }
-    Column(Modifier.fillMaxSize().padding(18.dp)) { Text("Attendance history", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); Box { OutlinedButton(onClick = { showFilter = true }) { Text(filter?.let { id -> s.subjects.firstOrNull { it.id == id }?.name ?: "All subjects" } ?: "All subjects") }; DropdownMenu(showFilter, { showFilter = false }) { DropdownMenuItem(text = { Text("All subjects") }, onClick = { filter = null; showFilter = false }); s.subjects.forEach { DropdownMenuItem(text = { Text(it.name) }, onClick = { filter = it.id; showFilter = false }) } } }
-        val rows = s.records.filter { filter == null || it.subjectId == filter }
-        if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No attendance entries yet", color = Color.Gray) }
-        else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(rows) { record -> CardBlock(Modifier.fillMaxWidth().clickable { edit = record }) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(s.subjects.firstOrNull { it.id == record.subjectId }?.name ?: "Subject", fontWeight = FontWeight.SemiBold); Text(record.date, color = Color.Gray) }; Text("${record.attended} / ${record.conducted}", color = ink, fontWeight = FontWeight.Bold) } } } }
-    }
-    edit?.let { record -> EditRecordDialog(record, { c, a -> vm.saveAttendance(record.subjectId, record.date, c, a); edit = null }, { vm.deleteAttendance(record.subjectId, record.date); edit = null }, { edit = null }) }
 }
 
 @Composable private fun Calculator(s: AppState, onSubject: (Long) -> Unit) {
@@ -145,11 +173,10 @@ private fun totals(subject: Subject, records: List<Attendance>): Totals { val ro
 }
 
 @Composable private fun Settings(vm: AttendanceViewModel, s: AppState) {
-    var name by remember(s.profile) { mutableStateOf(s.profile?.name.orEmpty()) }; var roll by remember(s.profile) { mutableStateOf(s.profile?.roll.orEmpty()) }; var section by remember(s.profile) { mutableStateOf(s.profile?.section.orEmpty()) }; var newSem by remember { mutableIntStateOf((s.semester?.number ?: 1) + 1) }; var holidayDate by remember { mutableStateOf(LocalDate.now().toString()) }; var source by remember { mutableIntStateOf(1) }; var manage by remember { mutableStateOf(false) }; var semesterAction by remember { mutableStateOf<SemesterAction?>(null) }
+    var name by remember(s.profile) { mutableStateOf(s.profile?.name.orEmpty()) }; var roll by remember(s.profile) { mutableStateOf(s.profile?.roll.orEmpty()) }; var section by remember(s.profile) { mutableStateOf(s.profile?.section.orEmpty()) }; var newSem by remember { mutableIntStateOf((s.semester?.number ?: 1) + 1) }; var manage by remember { mutableStateOf(false) }; var semesterAction by remember { mutableStateOf<SemesterAction?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) { Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); SectionTitle("Student profile"); Field("Name", name) { name = it }; Field("Roll number", roll) { roll = it }; Field("Section", section) { section = it }; Button(onClick = { vm.saveProfile(name, roll, section) }, modifier = Modifier.fillMaxWidth()) { Text("Save profile") }
         SectionTitle("Manage subjects"); s.subjects.forEach { sub -> Row(Modifier.fillMaxWidth().clickable { manage = !manage }.padding(7.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(sub.name); Text(if (manage) "Tap to see subject" else "Edit in details") }; if (manage) TextButton(onClick = { vm.deleteSubject(sub) }) { Text("Delete ${sub.name}", color = Color.Red) } }; if (s.subjects.size < 12) { var n by remember { mutableStateOf("") }; var c by remember { mutableStateOf("") }; Field("New subject", n) { n = it }; Field("Code (optional)", c) { c = it }; OutlinedButton(onClick = { vm.addSubject(n, c); n = "" }) { Text("Add subject") } }
         SectionTitle("Weekly timetable"); s.subjects.forEach { sub -> Text(sub.name, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)); (1..5).forEach { day -> val count = s.timetable.firstOrNull { it.subjectId == sub.id && it.weekday == day }?.count ?: 0; Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text(days[day - 1]); NumberPicker(count, 0, 10) { vm.saveTimetable(sub.id, day, it) } } } }
-        SectionTitle("Date-specific schedule"); Field("Date (YYYY-MM-DD)", holidayDate) { holidayDate = it }; Row(verticalAlignment = Alignment.CenterVertically) { Text("Holiday", Modifier.weight(1f)); OutlinedButton(onClick = { vm.setHoliday(holidayDate, true) }) { Text("Mark holiday") }; TextButton(onClick = { vm.setHoliday(holidayDate, false) }) { Text("Clear") } }; Text("Saturday follows weekday", color = Color.Gray); Row(verticalAlignment = Alignment.CenterVertically) { var menu by remember { mutableStateOf(false) }; Box { OutlinedButton(onClick = { menu = true }) { Text(days[source - 1]) }; DropdownMenu(menu, { menu = false }) { (1..5).forEach { d -> DropdownMenuItem(text = { Text(days[d - 1]) }, onClick = { source = d; menu = false }) } } }; Button(onClick = { vm.setHoliday(holidayDate, false, source) }, modifier = Modifier.padding(start = 8.dp)) { Text("Apply to date") } }
         SectionTitle("Semester archive"); Text("Current: Semester ${s.semester?.number}", color = Color.Gray); Row(verticalAlignment = Alignment.CenterVertically) { NumberPicker(newSem, 1, 20) { newSem = it }; Button(onClick = { semesterAction = SemesterAction(newSem) }, modifier = Modifier.padding(start = 12.dp)) { Text("Archive and start") } }; s.archived.forEach { old -> OutlinedButton(onClick = { semesterAction = SemesterAction(old.number, old) }, modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) { Text("Open archived Semester ${old.number}") } }
         Text("All information stays on this device. No account, internet access, sync, or notifications.", color = Color.Gray, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 22.dp, bottom = 20.dp))
     }
@@ -158,7 +185,7 @@ private fun totals(subject: Subject, records: List<Attendance>): Totals { val ro
 
 @Composable private fun EditSubjectDialog(subject: Subject, save: (String, String, Int, Int) -> Unit, cancel: () -> Unit, delete: () -> Unit) {
     var name by remember { mutableStateOf(subject.name) }; var code by remember { mutableStateOf(subject.code) }; var conducted by remember { mutableStateOf(subject.baseConducted.toString()) }; var attended by remember { mutableStateOf(subject.baseAttended.toString()) }; var confirmDelete by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = cancel, title = { Text(if (confirmDelete) "Delete subject?" else "Edit subject") }, text = { if (confirmDelete) Text("This removes ${subject.name}, its timetable, starting totals, and all daily attendance in this semester.") else Column { Field("Name", name) { name = it }; Field("Code", code) { code = it }; NumberField("Existing conducted", conducted) { conducted = it }; NumberField("Existing attended", attended) } }, confirmButton = { TextButton(onClick = { if (confirmDelete) delete() else { val c = conducted.toIntOrNull() ?: 0; val a = attended.toIntOrNull() ?: 0; if (name.isNotBlank() && a <= c) save(name, code, c, a) } }) { Text(if (confirmDelete) "Delete" else "Save", color = if (confirmDelete) Color.Red else MaterialTheme.colorScheme.primary) } }, dismissButton = { Row { if (!confirmDelete) TextButton(onClick = { confirmDelete = true }) { Text("Delete", color = Color.Red) }; TextButton(onClick = { if (confirmDelete) confirmDelete = false else cancel() }) { Text(if (confirmDelete) "Keep subject" else "Cancel") } } })
+    AlertDialog(onDismissRequest = cancel, title = { Text(if (confirmDelete) "Delete subject?" else "Edit subject") }, text = { if (confirmDelete) Text("This removes ${subject.name}, its timetable, starting totals, and all daily attendance in this semester.") else Column { Field("Name", name) { name = it }; Field("Code", code) { code = it }; NumberField("Existing conducted", conducted) { conducted = it }; NumberField("Existing attended", attended) { attended = it } } }, confirmButton = { TextButton(onClick = { if (confirmDelete) delete() else { val c = conducted.toIntOrNull() ?: 0; val a = attended.toIntOrNull() ?: 0; if (name.isNotBlank() && a <= c) save(name, code, c, a) } }) { Text(if (confirmDelete) "Delete" else "Save", color = if (confirmDelete) Color.Red else MaterialTheme.colorScheme.primary) } }, dismissButton = { Row { if (!confirmDelete) TextButton(onClick = { confirmDelete = true }) { Text("Delete", color = Color.Red) }; TextButton(onClick = { if (confirmDelete) confirmDelete = false else cancel() }) { Text(if (confirmDelete) "Keep subject" else "Cancel") } } })
 }
 
 @Composable private fun EditRecordDialog(record: Attendance, save: (Int, Int) -> Unit, delete: () -> Unit, cancel: () -> Unit) {

@@ -21,9 +21,13 @@ data class DayOverride(val semesterId: Long, val date: String, val holiday: Bool
     @Query("SELECT * FROM Semester WHERE id = :id LIMIT 1") suspend fun semester(id: Long): Semester?
     @Query("SELECT * FROM Semester WHERE archived = 1 ORDER BY id DESC") fun archivedSemesters(): Flow<List<Semester>>
     @Query("SELECT * FROM Subject WHERE semesterId = :semesterId ORDER BY id") fun subjects(semesterId: Long): Flow<List<Subject>>
+    @Query("SELECT * FROM Subject WHERE semesterId = :semesterId ORDER BY id") suspend fun snapshotSubjects(semesterId: Long): List<Subject>
     @Query("SELECT * FROM Timetable WHERE subjectId IN (SELECT id FROM Subject WHERE semesterId = :semesterId)") fun timetable(semesterId: Long): Flow<List<Timetable>>
     @Query("SELECT * FROM Attendance WHERE subjectId IN (SELECT id FROM Subject WHERE semesterId = :semesterId) ORDER BY date DESC") fun records(semesterId: Long): Flow<List<Attendance>>
+    @Query("SELECT * FROM Attendance WHERE subjectId IN (SELECT id FROM Subject WHERE semesterId = :semesterId)") suspend fun snapshotRecords(semesterId: Long): List<Attendance>
     @Query("SELECT * FROM DayOverride WHERE semesterId = :semesterId") fun overrides(semesterId: Long): Flow<List<DayOverride>>
+    @Query("SELECT * FROM DayOverride WHERE semesterId = :semesterId") suspend fun snapshotOverrides(semesterId: Long): List<DayOverride>
+    @Query("SELECT * FROM Timetable WHERE subjectId IN (SELECT id FROM Subject WHERE semesterId = :semesterId)") suspend fun snapshotTimetable(semesterId: Long): List<Timetable>
     @Query("SELECT * FROM Profile WHERE id = 1") fun profile(): Flow<Profile?>
     @Query("SELECT COUNT(*) FROM Profile WHERE id = 1") suspend fun profileCount(): Int
     @Insert suspend fun addSemester(item: Semester): Long

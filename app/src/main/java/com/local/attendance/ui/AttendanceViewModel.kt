@@ -16,11 +16,9 @@ class AttendanceViewModel(app: Application) : AndroidViewModel(app) {
     private val active = dao.activeSemester().stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _state = MutableStateFlow(AppState())
     val state: StateFlow<AppState> = _state
-    private val _setupComplete = MutableStateFlow(false)
-    val setupComplete: StateFlow<Boolean> = _setupComplete
     init {
         viewModelScope.launch { repo.initialize() }
-        viewModelScope.launch { dao.profile().collect { profile -> _state.update { s -> s.copy(profile = profile) }; if (profile != null) _setupComplete.value = true } }
+        viewModelScope.launch { dao.profile().collect { profile -> _state.update { s -> s.copy(profile = profile) } } }
         viewModelScope.launch { dao.archivedSemesters().collect { _state.update { s -> s.copy(archived = it) } } }
         viewModelScope.launch { active.filterNotNull().distinctUntilChangedBy { it.id }.collectLatest { sem ->
             _state.update { it.copy(semester = sem) }
@@ -28,7 +26,7 @@ class AttendanceViewModel(app: Application) : AndroidViewModel(app) {
                 .collect { (first, over) -> _state.update { it.copy(subjects = first.first, timetable = first.second, records = first.third, overrides = over) } }
         } }
     }
-    fun saveProfile(name: String, roll: String, section: String) = viewModelScope.launch { dao.saveProfile(Profile(name = name.trim(), roll = roll.trim(), section = section.trim())); _setupComplete.value = true }
+    fun saveProfile(name: String, roll: String, section: String) = viewModelScope.launch { if (name.isNotBlank() && roll.isNotBlank() && section.isNotBlank()) dao.saveProfile(Profile(name = name.trim(), roll = roll.trim(), section = section.trim())) }
     fun addSubject(name: String, code: String) = viewModelScope.launch { val sem = state.value.semester ?: return@launch; if (state.value.subjects.size < 12 && name.isNotBlank()) dao.addSubject(Subject(semesterId = sem.id, name = name.trim(), code = code.trim())) }
     fun editSubject(s: Subject, name: String, code: String, conducted: Int, attended: Int) = viewModelScope.launch { if (name.isNotBlank() && attended in 0..conducted) dao.updateSubject(s.copy(name = name.trim(), code = code.trim(), baseConducted = conducted, baseAttended = attended)) }
     fun deleteSubject(s: Subject) = viewModelScope.launch { dao.deleteSubject(s) }
